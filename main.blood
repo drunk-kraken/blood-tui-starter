@@ -1,0 +1,126 @@
+// TUI starter: a keyboard-driven task list (unofficial, by The Drunk Kraken).
+// Run: blood run   Keys: j/Down and k/Up move, Space toggles done, q quits.
+namespace tasks
+
+@derive(Copy)
+enum Msg { Toggle(u64) }
+
+struct Task { title: str, done: bool }
+
+struct State { tasks: Vec<Task>, selected: u64 }
+
+fn start() -> State {
+    State {
+        tasks: [
+            Task { title: "Install Blood", done: true },
+            Task { title: "Build a TUI", done: false },
+            Task { title: "Ship it", done: false },
+        ],
+        selected: 0,
+    }
+}
+
+fn move_by(mut s: State, delta: i64) {
+    let n = s.selected.to_i64() + delta
+    let last = s.tasks.len().to_i64() - 1
+    if n < 0 { s.selected = 0 } else if n > last { s.selected = last.to_u64() } else { s.selected = n.to_u64() }
+}
+
+fn toggle(mut s: State, i: u64) {
+    if i < s.tasks.len() {
+        s.tasks[i].done = !s.tasks[i].done
+    }
+}
+
+fn remaining(s: State) -> u64 {
+    let n: u64 = 0
+    for t in s.tasks { if !t.done { n += 1 } }
+    n
+}
+
+fn draw(s: State, mut v: tui.View<Msg>) {
+    v.col(tui.Box { padding: .all(1) }) { mut v =>
+        v.text("Tasks", .{ bold: true })
+        for i in 0..s.tasks.len() {
+            let t = s.tasks[i]
+            let cursor = if i == s.selected { "> " } else { "  " }
+            let mark = if t.done { "[x] " } else { "[ ] " }
+            v.text("${cursor}${mark}${t.title}", .{ dim: t.done, bold: i == s.selected })
+        }
+        v.text("", .{})
+        v.text("${remaining(s)} left   j/k move   Space toggle   q quit", .{ dim: true })
+    }
+}
+
+fn update(mut s: State, msg: Msg) -> tui.Action {
+    match msg {
+        .Toggle(i) => {
+            toggle(mut s, i)
+            .Redraw
+        }
+    }
+}
+
+fn on_key(mut s: State, ev: terminal.Event) -> tui.Action {
+    if tui.matches_chord(tui.chord('q', 0), ev) { return .Quit }
+    if tui.matches_chord(tui.chord('j', 0), ev) || tui.matches_chord(tui.chord(terminal.KEY_DOWN, 0), ev) {
+        move_by(mut s, 1)
+        return .Redraw
+    }
+    if tui.matches_chord(tui.chord('k', 0), ev) || tui.matches_chord(tui.chord(terminal.KEY_UP, 0), ev) {
+        move_by(mut s, -1)
+        return .Redraw
+    }
+    if tui.matches_chord(tui.chord(' ', 0), ev) {
+        toggle(mut s, s.selected)
+        return .Redraw
+    }
+    .None
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys } {
+        let config = tui.RunConfig { title: "tasks" }
+        let rt = tui.Runtime.new<Msg>(80, 24, ui.tokens.Theme.Dark, terminal.caps_from_env(), config)
+        let wake = terminal.WakeChannel.open()
+        defer terminal.WakeChannel.close(move wake)
+        let inbox = std.sync.Channel.new<Msg>(16)
+        defer std.sync.Channel.release(inbox)
+
+        let state = start()
+        let status = tui.run(
+            mut rt, mut state, config, wake, inbox,
+            { mut s, mut v => draw(s, mut v) },
+            { mut s, move msg => update(mut s, msg) },
+            { mut s, ev, _ => on_key(mut s, ev) },
+        )
+        if status == 0 { 0 } else { 1 }
+    }
+}
+
+test "starts with one task done" {
+    let s = start()
+    assert remaining(s) == 2
+}
+
+test "selection stays inside the list" {
+    let s = start()
+    move_by(mut s, -1)
+    assert s.selected == 0
+    move_by(mut s, 1)
+    move_by(mut s, 1)
+    move_by(mut s, 1)
+    assert s.selected == 2
+}
+
+test "space toggles the selected task on screen" {
+    let s = start()
+    let app = tui.TestApp.new<Msg>(40, 10)
+    app.draw { mut v => draw(s, mut v) }
+    assert app.contains("> [x] Install Blood")
+    move_by(mut s, 1)
+    toggle(mut s, s.selected)
+    app.draw { mut v => draw(s, mut v) }
+    assert app.contains("> [x] Build a TUI")
+    assert remaining(s) == 1
+}
